@@ -1,6 +1,7 @@
 import { LitElement, html, css, unsafeCSS } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { runMapping, renderTemplate, sanitize } from '../lib/docgen.js';
+import { generateOnServer, saveBlob } from '../lib/docgen-api.js';
 import {
   PROGRAMS,
   STATUSES,
@@ -71,6 +72,7 @@ class DocgenDemo extends LitElement {
     signature: { state: true },
     template: { state: true },
     tab: { state: true },
+    server: { state: true },
   };
 
   constructor() {
@@ -80,6 +82,8 @@ class DocgenDemo extends LitElement {
     this.template = DEFAULT_TEMPLATE;
     this.tab = 'tokens';
     this.drawing = false;
+    // Server generation: { format, phase } while running, { error } or { done } afterwards.
+    this.server = null;
   }
 
   /* ---------- Record edits ---------- */
@@ -195,6 +199,37 @@ class DocgenDemo extends LitElement {
     });
     const unused = Object.keys(tokens).filter((k) => !result.used.has(k));
     return { extract, tokens, html: sanitize(result.html), used: result.used, missing: result.missing, unused };
+  }
+
+  /* ---------- Real files from the DocGen service ---------- */
+
+  async generateFile(format, tokens) {
+    if (this.server?.phase) return;
+    const started = performance.now();
+    this.server = { format, phase: 'sending' };
+    try {
+      const { blob } = await generateOnServer(tokens, format, {
+        onPhase: (phase) => (this.server = { format, phase }),
+      });
+      saveBlob(blob, `Enrollment_Summary_PE-000123.${format}`);
+      this.server = { done: `${format.toUpperCase()} generated in ${((performance.now() - started) / 1000).toFixed(1)}s` };
+    } catch (err) {
+      this.server = { error: err.name === 'TypeError' ? 'Could not reach the server. Please try again.' : err.message };
+    }
+  }
+
+  serverMessage() {
+    const s = this.server;
+    if (!s) return '';
+    if (s.error) return s.error;
+    if (s.done) return `${s.done}. Check your downloads.`;
+    const what = s.format === 'pdf' ? 'Filling the Word template and converting to PDF' : 'Filling the Word template';
+    return {
+      sending: 'Sending the token JSON (the server may take a few seconds to wake up)…',
+      queued: 'Queued…',
+      processing: `${what}…`,
+      downloading: 'Downloading…',
+    }[s.phase];
   }
 
   print(docHtml) {
@@ -449,6 +484,37 @@ class DocgenDemo extends LitElement {
       .hint {
         font-size: 0.8125rem;
         color: var(--text-muted);
+      }
+      .nav {
+        flex-wrap: wrap;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      .actions .sep {
+        width: 1px;
+        height: 22px;
+        background: var(--border);
+        margin: 0 0.15rem;
+      }
+      .server-note {
+        flex-basis: 100%;
+        font-size: 0.8125rem;
+        color: var(--text-muted);
+        min-height: 1.2em;
+      }
+      .server-note.err {
+        color: #b45309;
+      }
+      .server-note.ok {
+        color: #1f9d55;
+      }
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: progress;
       }
       .btn {
         font: inherit;
@@ -856,9 +922,21 @@ class DocgenDemo extends LitElement {
         </div>
         <div class="nav">
           <span class="hint">Edit the record and the document regenerates instantly.</span>
-          <span style="display:flex;gap:0.5rem">
+          <span class="actions">
             <button class="btn secondary small" @click=${this.reset}>Reset</button>
-            <button class="btn small" @click=${() => this.print(gen.html)}>Print / Save PDF</button>
+            <button class="btn secondary small" @click=${() => this.print(gen.html)}>Print</button>
+            <span class="sep" aria-hidden="true"></span>
+            <button class="btn small" ?disabled=${!!this.server?.phase} title="Rendered by the DocGen service from a real Word template"
+              @click=${() => this.generateFile('docx', gen.tokens)}>${this.server?.format === 'docx' && this.server.phase ? 'Generating…' : 'Download .docx'}</button>
+            <button class="btn small" ?disabled=${!!this.server?.phase} title="Word template filled on the server, converted to PDF with LibreOffice"
+              @click=${() => this.generateFile('pdf', gen.tokens)}>${this.server?.format === 'pdf' && this.server.phase ? 'Generating…' : 'Download PDF'}</button>
+          </span>
+          <span class="server-note ${this.server?.error ? 'err' : this.server?.done ? 'ok' : ''}" role="status" aria-live="polite">
+            ${this.server
+              ? this.serverMessage()
+              : this.template !== DEFAULT_TEMPLATE
+                ? 'Downloads use the stored Word template, so your template edits only change the preview.'
+                : html`Downloads are rendered by a live <strong>DocGen service</strong>: Node, a Postgres job queue on Supabase, and LibreOffice on Fly.io.`}
           </span>
         </div>
       </div>

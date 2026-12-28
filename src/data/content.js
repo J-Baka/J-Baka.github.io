@@ -226,7 +226,7 @@ export const projects = [
     tags: ['OmniStudio DocGen', 'DataMappers', 'Word Templates', 'Formulas', 'ContentDocument'],
     liveDemo: 'docgen',
     demoNote:
-      'Edit the record or sign the pad and the document regenerates. The tabs underneath show each stage, and the template is editable: break a token and watch the token check catch it.',
+      'Edit the record or sign the pad and the document regenerates. The tabs underneath show each stage, and the template is editable: break a token and watch the token check catch it. Download .docx / PDF sends the same token JSON to a live DocGen service (Node, a Postgres job queue on Supabase, LibreOffice on Fly.io) that fills a real Word template.',
     repo: null,
     demo: null,
   },
