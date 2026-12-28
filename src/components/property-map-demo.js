@@ -1,19 +1,21 @@
 import { LitElement, html, css, unsafeCSS } from 'lit';
 import L from 'leaflet';
 import leafletCss from 'leaflet/dist/leaflet.css?inline';
+import { searchNear, searchInView } from '../lib/property-api.js';
 
 /* =============================================================
    Live demo: a browser re-creation of a Lightning Web Component
    I built for housing case workers. Same flow as the original:
 
-     address ──geocode──▶ lat/lng ──DISTANCE() query──▶ available /
-                                                        unavailable
-                                                        properties
+     address ──geocode──▶ lat/lng ──radius query──▶ available /
+                                                    opening soon
 
    On Salesforce, the geocode is an Apex REST callout and the
    radius search is a SOQL DISTANCE()/GEOLOCATION() query. Here the
-   geocode hits LocationIQ directly and the radius search runs in
-   JS against generated sample data — no client data is used.
+   geocode hits LocationIQ (key restricted to this site) and the
+   search runs in Postgres + PostGIS on my Fly.io service:
+   ST_DWithin on a GiST index for the radius, && for "search this
+   area". Listings are generated sample data, never client data.
    ============================================================= */
 
 const API_KEY = import.meta.env.VITE_LOCATIONIQ_KEY || '';
@@ -22,6 +24,7 @@ const API_KEY = import.meta.env.VITE_LOCATIONIQ_KEY || '';
 const DEFAULT_CENTER = { lat: 41.8781, lon: -87.6298, label: 'Chicago, IL' };
 const RADII = [5, 10, 25, 50];
 const AVAILABLE_WINDOW_DAYS = 30; // mirrors `Date_Available__c <= NEXT_N_DAYS:30`
+const SLOW_MS = 1500; // after this, say the service is waking up (Fly machine cold start)
 
 const COLORS = {
   origin: '#f28b00',
@@ -30,113 +33,6 @@ const COLORS = {
 };
 
 /* ---------- helpers ---------- */
-
-// Great-circle distance in miles — what SOQL's DISTANCE(..., 'mi') computes.
-function distanceMi(a, b) {
-  const R = 3958.8;
-  const rad = (d) => (d * Math.PI) / 180;
-  const dLat = rad(b.lat - a.lat);
-  const dLon = rad(b.lon - a.lon);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-
-// Small seeded PRNG so the same search always produces the same sample listings.
-function mulberry32(seed) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const STREETS = ['Oak', 'Maple', 'Cedar', 'Elm', 'Willow', 'Birch', 'Pine', 'Lake', 'Hill', 'Park', 'River', 'Spruce', 'Ash', 'Sunset', 'Grove'];
-const SUFFIXES = ['St', 'Ave', 'Blvd', 'Ct', 'Dr', 'Ln', 'Pl', 'Way'];
-const ACCESS = ['Yes', 'No', 'Pending'];
-
-// Fake Property__c records scattered around a point, mostly close in.
-function sampleProperties(center, count = 40) {
-  const rand = mulberry32(Math.round(center.lat * 1e4) * 31 + Math.round(center.lon * 1e4));
-  const today = new Date();
-  const out = [];
-  for (let i = 0; i < count; i++) {
-    const miles = 55 * rand() ** 2.2; // skew toward the center
-    const bearing = rand() * 2 * Math.PI;
-    const lat = center.lat + (miles / 69) * Math.cos(bearing);
-    const lon = center.lon + (miles / (69 * Math.cos((center.lat * Math.PI) / 180))) * Math.sin(bearing);
-    const available = rand() > 0.42;
-    const daysOut = available ? -Math.floor(rand() * 20) : Math.floor(rand() * 45);
-    const date = new Date(today);
-    date.setDate(today.getDate() + daysOut);
-    out.push({
-      id: i,
-      name: `${100 + Math.floor(rand() * 9800)} ${STREETS[Math.floor(rand() * STREETS.length)]} ${SUFFIXES[Math.floor(rand() * SUFFIXES.length)]}`,
-      lat,
-      lon,
-      bedrooms: 1 + Math.floor(rand() * 4),
-      rent: Math.round((900 + rand() * 1700) / 25) * 25,
-      inUnitAccess: ACCESS[Math.floor(rand() * ACCESS.length)],
-      available,
-      dateAvailable: date,
-    });
-  }
-  return out;
-}
-
-/* Random points near a coast can land in a lake or ocean. LocationIQ's
-   "streets" tiles paint all water one flat color and allow CORS, so we read
-   the tile pixel under each candidate and drop the ones on water. */
-const WATER_RGB = [160, 200, 240];
-const LAND_CHECK_ZOOM = 11;
-const tileCache = new Map();
-
-function loadTile(z, x, y) {
-  const k = `${z}/${x}/${y}`;
-  if (!tileCache.has(k)) {
-    tileCache.set(
-      k,
-      new Promise((resolve, reject) => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => {
-          const c = document.createElement('canvas');
-          c.width = c.height = 256;
-          const g = c.getContext('2d', { willReadFrequently: true });
-          g.drawImage(img, 0, 0);
-          resolve(g);
-        };
-        img.onerror = reject;
-        img.src = `https://a-tiles.locationiq.com/v3/streets/r/${z}/${x}/${y}.png?key=${API_KEY}`;
-      }).catch((err) => {
-        tileCache.delete(k);
-        throw err;
-      })
-    );
-  }
-  return tileCache.get(k);
-}
-
-async function isOnLand({ lat, lon }) {
-  const n = 2 ** LAND_CHECK_ZOOM;
-  const tx = ((lon + 180) / 360) * n;
-  const r = (lat * Math.PI) / 180;
-  const ty = ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n;
-  const g = await loadTile(LAND_CHECK_ZOOM, Math.floor(tx), Math.floor(ty));
-  const [pr, pg, pb] = g.getImageData(Math.floor((tx % 1) * 256), Math.floor((ty % 1) * 256), 1, 1).data;
-  return !(Math.abs(pr - WATER_RGB[0]) < 8 && Math.abs(pg - WATER_RGB[1]) < 8 && Math.abs(pb - WATER_RGB[2]) < 8);
-}
-
-async function landOnly(points) {
-  if (!API_KEY) return points;
-  try {
-    const keep = await Promise.all(points.map(isOnLand));
-    return points.filter((_, i) => keep[i]);
-  } catch {
-    return points; // tiles unreachable: show unfiltered rather than nothing
-  }
-}
 
 // Original house glyph (not an icon-font path), colored per status.
 function houseIcon(color, { large = false, faded = false } = {}) {
@@ -153,7 +49,11 @@ function houseIcon(color, { large = false, faded = false } = {}) {
   });
 }
 
-const fmtDate = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+// availableOn is a plain YYYY-MM-DD date: build it as a local date so it doesn't shift a day.
+const fmtDate = (ymd) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+};
 const fmtMoney = (n) => `$${n.toLocaleString()}`;
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -174,6 +74,9 @@ class PropertyMapDemo extends LitElement {
     results: { state: true },
     status: { state: true },
     loading: { state: true },
+    areaDirty: { state: true },
+    nearest: { state: true },
+    queryMs: { state: true },
   };
 
   constructor() {
@@ -184,6 +87,9 @@ class PropertyMapDemo extends LitElement {
     this.results = { available: [], unavailable: [] };
     this.status = '';
     this.loading = false;
+    this.areaDirty = false; // the visitor moved the map since the last search
+    this.nearest = null; // where the closest listings are, when a search finds none
+    this.mode = 'radius'; // 'radius' | 'area'
   }
 
   static styles = [
@@ -292,6 +198,37 @@ class PropertyMapDemo extends LitElement {
       .status.err {
         color: #d64545;
       }
+      .map-wrap {
+        position: relative;
+      }
+      .area-btn {
+        position: absolute;
+        top: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 500; /* above Leaflet panes (400), below its controls (800+) */
+        height: 34px;
+        border-radius: 999px;
+        box-shadow: var(--shadow);
+        font-size: 0.8125rem;
+      }
+      .link-btn {
+        height: auto;
+        padding: 0;
+        border: none;
+        background: none;
+        color: var(--accent);
+        font-weight: var(--fw-semibold);
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .link-btn:hover {
+        background: none;
+        color: var(--accent-strong);
+      }
+      .meta {
+        color: var(--text-muted);
+      }
       /* Leaflet chrome, themed */
       .leaflet-container {
         font-family: var(--ff-sans);
@@ -362,6 +299,16 @@ class PropertyMapDemo extends LitElement {
     this.resizeObserver = new ResizeObserver(() => this.map.invalidateSize());
     this.resizeObserver.observe(el);
 
+    // Offer "Search this area" once the visitor pans or zooms away from the last result.
+    this.map.on('movestart', () => {
+      if (!this.programmaticMove) this.userMoved = true;
+    });
+    this.map.on('moveend', () => {
+      this.programmaticMove = false;
+      if (this.userMoved) this.areaDirty = true;
+      this.userMoved = false;
+    });
+
     this.runSearch(this.origin);
   }
 
@@ -370,6 +317,7 @@ class PropertyMapDemo extends LitElement {
     this.themeObserver?.disconnect();
     this.resizeObserver?.disconnect();
     this.mq?.removeEventListener('change', this.onMq);
+    this.abort?.abort();
     this.map?.remove();
   }
 
@@ -429,70 +377,114 @@ class PropertyMapDemo extends LitElement {
     this.runSearch(this.origin);
   }
 
-  // The demo's stand-in for Property__c records near this origin (cached per origin).
-  async propertiesNear(origin) {
-    const key = `${origin.lat},${origin.lon}`;
-    if (this.sampleKey !== key) {
-      this.sampleKey = key;
-      this.samplePromise = landOnly(sampleProperties(origin, 80)).then((pts) => pts.slice(0, 40));
+  // Run one search against the API: cancel any older one, show a "waking up" note if slow.
+  async fetchListings(run, slowNote) {
+    this.abort?.abort();
+    const ctrl = (this.abort = new AbortController());
+    const slow = setTimeout(() => {
+      this.statusIsError = false;
+      this.status = slowNote;
+    }, SLOW_MS);
+    try {
+      return await run(ctrl.signal);
+    } catch (err) {
+      if (ctrl.signal.aborted) return null; // superseded by a newer search
+      this.statusIsError = true;
+      this.status = err.message;
+      return null;
+    } finally {
+      clearTimeout(slow);
     }
-    return this.samplePromise;
   }
 
-  // Equivalent of the Apex/SOQL radius query, split into available vs. not-yet-available.
+  // Equivalent of the Apex/SOQL radius query: PostGIS ST_DWithin, nearest first.
   async runSearch(origin) {
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() + AVAILABLE_WINDOW_DAYS);
-    const properties = await this.propertiesNear(origin);
-    if (origin !== this.origin) return; // a newer search started meanwhile
-    const inRange = properties
-      .map((p) => ({ ...p, distance: distanceMi(origin, p) }))
-      .filter((p) => p.distance < this.radius && p.dateAvailable <= cutoff)
-      .sort((a, b) => a.distance - b.distance);
-
-    this.results = {
-      available: inRange.filter((p) => p.available),
-      unavailable: inRange.filter((p) => !p.available),
-    };
+    this.mode = 'radius';
+    const data = await this.fetchListings(
+      (signal) => searchNear(origin, this.radius, { windowDays: AVAILABLE_WINDOW_DAYS, signal }),
+      'Waking up the search service (it sleeps when idle)…'
+    );
+    if (!data) return;
+    this.results = { available: data.available, unavailable: data.openingSoon };
+    this.nearest = data.nearest;
     this.statusIsError = false;
-    this.status = `${this.results.available.length} available · ${this.results.unavailable.length} opening within ${AVAILABLE_WINDOW_DAYS} days — within ${this.radius} mi`;
-    this.drawMarkers();
+    this.status = data.nearest
+      ? `No sample listings within ${this.radius} mi.`
+      : `${data.available.length} available · ${data.openingSoon.length} opening within ${AVAILABLE_WINDOW_DAYS} days — within ${this.radius} mi`;
+    this.queryMs = data.queryMs;
+    this.drawMarkers({ fit: true });
   }
 
-  drawMarkers() {
+  // "Search this area": every listing inside the current map view (PostGIS && box test).
+  async searchArea() {
+    const b = this.map.getBounds();
+    this.areaDirty = false;
+    this.mode = 'area';
+    const data = await this.fetchListings(
+      (signal) => searchInView({ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() }, { signal }),
+      'Waking up the search service (it sleeps when idle)…'
+    );
+    if (!data) return;
+    this.results = { available: data.available, unavailable: data.openingSoon };
+    this.nearest = null;
+    this.statusIsError = false;
+    const n = data.available.length + data.openingSoon.length;
+    this.status = n
+      ? `${data.available.length} available · ${data.openingSoon.length} opening soon — in this area${data.truncated ? ' (first 300)' : ''}`
+      : 'No sample listings in this area. Listings cover the 50 largest US metros.';
+    this.queryMs = data.queryMs;
+    this.drawMarkers({ fit: false });
+  }
+
+  goToNearest() {
+    const n = this.nearest;
+    if (!n) return;
+    // The API returns the center of the nearest metro's listings (PostGIS ST_Centroid).
+    this.origin = { lat: n.lat, lon: n.lon, label: `Center of the ${n.metro} sample listings` };
+    this.query = '';
+    this.runSearch(this.origin);
+  }
+
+  drawMarkers({ fit }) {
     const { available, unavailable } = this.results;
     const o = this.origin;
     this.layer.clearLayers();
 
-    L.circle([o.lat, o.lon], {
-      radius: this.radius * 1609.34,
-      color: getComputedStyle(this).getPropertyValue('--accent').trim() || '#4f66e0',
-      weight: 1.5,
-      fillOpacity: 0.06,
-      interactive: false,
-    }).addTo(this.layer);
+    if (this.mode === 'radius') {
+      L.circle([o.lat, o.lon], {
+        radius: this.radius * 1609.34,
+        color: getComputedStyle(this).getPropertyValue('--accent').trim() || '#4f66e0',
+        weight: 1.5,
+        fillOpacity: 0.06,
+        interactive: false,
+      }).addTo(this.layer);
+    }
 
     L.marker([o.lat, o.lon], { icon: houseIcon(COLORS.origin, { large: true }), zIndexOffset: 1000, keyboard: true, title: 'Search location' })
       .bindPopup(`<strong>Search location</strong>${escapeHtml(o.label)}`)
       .addTo(this.layer);
 
     const popup = (p) =>
-      `<strong>${escapeHtml(p.name)}${p.available ? '' : ' (Unavailable)'}</strong>` +
-      (p.available ? '' : `Date available: ${fmtDate(p.dateAvailable)}<br>`) +
-      `Bedrooms: ${p.bedrooms}<br>Rent: ${fmtMoney(p.rent)}/mo<br>In-unit access: ${p.inUnitAccess}<br>` +
-      `<span style="color:var(--text-muted)">${p.distance.toFixed(1)} mi away</span>`;
+      `<strong>${escapeHtml(p.address)}${p.available ? '' : ' (Unavailable)'}</strong>` +
+      (p.available ? '' : `Date available: ${fmtDate(p.availableOn)}<br>`) +
+      `Bedrooms: ${p.bedrooms}<br>Rent: ${fmtMoney(p.rent)}/mo<br>In-unit access: ${escapeHtml(p.inUnitAccess)}<br>` +
+      `<span style="color:var(--text-muted)">${escapeHtml(p.metro)}${p.distanceMi != null ? ` · ${p.distanceMi.toFixed(1)} mi away` : ''}</span>`;
 
     for (const p of unavailable) {
-      L.marker([p.lat, p.lon], { icon: houseIcon(COLORS.unavailable, { faded: true }), title: `${p.name} (unavailable)` })
+      L.marker([p.lat, p.lon], { icon: houseIcon(COLORS.unavailable, { faded: true }), title: `${p.address} (unavailable)` })
         .bindPopup(popup(p))
         .addTo(this.layer);
     }
     for (const p of available) {
-      L.marker([p.lat, p.lon], { icon: houseIcon(COLORS.available), title: p.name }).bindPopup(popup(p)).addTo(this.layer);
+      L.marker([p.lat, p.lon], { icon: houseIcon(COLORS.available), title: p.address }).bindPopup(popup(p)).addTo(this.layer);
     }
 
-    // Compute bounds from the center (circle.getBounds() needs a map view to exist first).
-    this.map.fitBounds(L.latLng(o.lat, o.lon).toBounds(this.radius * 1609.34 * 2), { padding: [12, 12] });
+    if (fit) {
+      // Compute bounds from the center (circle.getBounds() needs a map view to exist first).
+      this.programmaticMove = true;
+      this.map.fitBounds(L.latLng(o.lat, o.lon).toBounds(this.radius * 1609.34 * 2), { padding: [12, 12] });
+      this.areaDirty = false;
+    }
   }
 
   render() {
@@ -519,6 +511,9 @@ class PropertyMapDemo extends LitElement {
         </form>
         <div class="map-wrap">
           <div class="map" role="region" aria-label="Map of nearby properties"></div>
+          ${this.areaDirty
+            ? html`<button type="button" class="area-btn" @click=${this.searchArea}>Search this area</button>`
+            : ''}
         </div>
         <div class="foot">
           <ul class="legend" aria-label="Legend">
@@ -526,7 +521,16 @@ class PropertyMapDemo extends LitElement {
             <li><span class="dot" style="background:${COLORS.available}"></span>Available</li>
             <li><span class="dot" style="background:${COLORS.unavailable}"></span>Opening soon</li>
           </ul>
-          <span class="status ${this.statusIsError ? 'err' : ''}" role="status" aria-live="polite">${this.status}</span>
+          <span class="status ${this.statusIsError ? 'err' : ''}" role="status" aria-live="polite"
+            >${this.status}
+            ${this.nearest && !this.statusIsError
+              ? html`Nearest: ${this.nearest.metro}, ${this.nearest.distanceMi} mi away.
+                  <button type="button" class="link-btn" @click=${this.goToNearest}>Go there</button>`
+              : ''}
+            ${this.queryMs != null && !this.statusIsError
+              ? html`<span class="meta">· PostGIS query ${this.queryMs} ms</span>`
+              : ''}</span
+          >
         </div>
       </div>
     `;

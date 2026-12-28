@@ -181,7 +181,7 @@ export const projects = [
     tags: ['LWC', 'Apex', 'SOQL Geolocation', 'REST Callout', 'lightning-map'],
     liveDemo: 'property-map',
     demoNote:
-      'Live re-creation: real address geocoding, with generated sample listings in place of client data. The original runs the same flow through Apex and SOQL.',
+      'Live re-creation: real address geocoding, and a radius search that runs in Postgres + PostGIS on my Fly.io service over about 6,000 generated sample listings across the 50 largest US metros (no client data). The original runs the same flow through Apex and SOQL.',
     repo: null,
     demo: null,
   },
