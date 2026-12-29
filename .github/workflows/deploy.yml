@@ -40,6 +40,9 @@ jobs:
           # LocationIQ public token for the property map demo (tiles + geocoding).
           # Set it under Settings → Secrets and variables → Actions.
           VITE_LOCATIONIQ_KEY: ${{ secrets.LOCATIONIQ_KEY }}
+          # Sentry organization token: lets the build upload source maps so error stack
+          # traces show the original code. The maps are deleted from dist after upload.
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
