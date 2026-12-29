@@ -3,6 +3,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import { pubsub } from '../lib/pubsub.js';
 import { catalog } from '../data/storefront-catalog.js';
 import { CHANNEL } from './store-card.js';
+import { hasSavedSession, currentUser, loadCart, saveCart, submitRequest, listRequests, watchRequests } from '../lib/store-api.js';
 import './store-card.js';
 
 /* =============================================================
@@ -15,12 +16,19 @@ import './store-card.js';
    data JSON, and fires 'requestupdated' back so cards can show
    their "added" state. The panels under the demo show the data
    JSON and every pubsub message as it happens.
+
+   Persistence (src/lib/store-api.js): the cart is saved to
+   Supabase under an anonymous guest login, submitting runs a
+   database function that prices and records the request, and
+   the request's status updates arrive live through Realtime.
    ============================================================= */
 
 const STEPS = ['Browse', 'Configure', 'Review', 'Confirm'];
 const TAX_RATE = 0.08;
 const MAX_QTY = 5;
 const LOG_SIZE = 8;
+const SAVE_DELAY_MS = 600;
+const STATUSES = ['Submitted', 'Approved', 'Ordered', 'Fulfilled'];
 
 const money = (n) => `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const byId = (id) => catalog.find((c) => c.id === id);
@@ -32,6 +40,10 @@ class StorefrontDemo extends LitElement {
     lines: { state: true },
     orderNumber: { state: true },
     log: { state: true },
+    saveState: { state: true }, // '' | 'saving' | 'saved' | 'restored' | { error }
+    requests: { state: true }, // the visitor's recent requests, kept live
+    submitting: { state: true },
+    submitError: { state: true },
   };
 
   constructor() {
@@ -42,6 +54,11 @@ class StorefrontDemo extends LitElement {
     this.orderNumber = null;
     this.log = [];
     this.seq = 0;
+    this.saveState = '';
+    this.requests = [];
+    this.submitting = false;
+    this.submitError = '';
+    this.requestId = null; // id of the request shown on the Confirm step
 
     // What the OmniScript registers for on the channel.
     this.handlers = {
@@ -61,22 +78,91 @@ class StorefrontDemo extends LitElement {
     this.untap = pubsub.tap((msg) => {
       this.log = [{ ...msg, n: ++this.seq }, ...this.log].slice(0, LOG_SIZE);
     });
+    // Returning visitor: bring back their saved cart and requests.
+    if (hasSavedSession()) this.restore();
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
     pubsub.unregister(CHANNEL, this.handlers);
     this.untap?.();
+    this.unwatch?.();
+    clearTimeout(this.saveTimer);
   }
 
-  setLines(lines) {
+  setLines(lines, { save = true } = {}) {
     this.lines = lines;
     // Tell every card what's in the request now.
     pubsub.fire(CHANNEL, 'requestupdated', { itemIds: lines.map((l) => l.id) });
+    if (save) this.queueSave();
   }
 
   updateLine(id, patch) {
     this.lines = this.lines.map((l) => (l.id === id ? { ...l, ...patch } : l));
+    this.queueSave();
+  }
+
+  /* ---------- Supabase persistence ---------- */
+
+  // Debounced: quick edits (quantity clicks) become one write.
+  queueSave() {
+    clearTimeout(this.saveTimer);
+    this.saveState = 'saving';
+    this.saveTimer = setTimeout(() => this.flushSave(), SAVE_DELAY_MS);
+  }
+
+  async flushSave() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    try {
+      await saveCart(this.lines); // signs in as a guest the first time
+      this.saveState = 'saved';
+      this.savedOnce = true;
+      if (!this.unwatch) this.startWatching();
+    } catch (err) {
+      this.saveState = { error: err.message };
+    }
+  }
+
+  async restore() {
+    try {
+      const userId = await currentUser();
+      if (!userId) return;
+      const [saved, requests] = await Promise.all([loadCart(), listRequests()]);
+      this.requests = requests;
+      // Rebuild lines from the catalog; skip anything no longer sold.
+      const lines = saved
+        .map((l) => {
+          const item = byId(l.id);
+          return item && { id: item.id, name: item.name, price: item.price, quantity: l.quantity, option: l.option };
+        })
+        .filter(Boolean);
+      this.savedOnce = true;
+      if (lines.length && !this.lines.length) {
+        this.setLines(lines, { save: false });
+        this.saveState = 'restored';
+      }
+      this.startWatching(userId);
+    } catch (err) {
+      this.saveState = { error: err.message };
+    }
+  }
+
+  // Realtime: the database pushes each insert/update of this visitor's requests (RLS applies).
+  async startWatching(userId) {
+    if (this.unwatch) return;
+    this.unwatch = () => {}; // claim it while subscribing
+    userId ??= await currentUser();
+    if (!userId) return (this.unwatch = null);
+    this.unwatch = await watchRequests(userId, (row) => {
+      const known = this.requests.some((r) => r.id === row.id);
+      if (known) this.requests = this.requests.map((r) => (r.id === row.id ? { ...r, ...row } : r));
+      else listRequests().then((rows) => (this.requests = rows)).catch(() => {});
+    });
+  }
+
+  get currentRequest() {
+    return this.requests.find((r) => r.id === this.requestId) ?? null;
   }
 
   get totals() {
@@ -94,7 +180,7 @@ class StorefrontDemo extends LitElement {
     };
     if (this.step >= 1) json.Configure = { LineItems: this.lines.map((l) => ({ Id: l.id, Quantity: l.quantity, Option: l.option })) };
     if (this.step >= 2) json.Review = { Subtotal: subtotal, Tax: tax, Total: total };
-    if (this.orderNumber) json.Confirm = { RequestNumber: this.orderNumber, Status: 'Submitted' };
+    if (this.orderNumber) json.Confirm = { RequestNumber: this.orderNumber, Status: this.currentRequest?.status ?? 'Submitted' };
     return json;
   }
 
@@ -108,13 +194,41 @@ class StorefrontDemo extends LitElement {
     this.renderRoot.querySelector('.stage')?.focus({ preventScroll: true });
   }
 
-  submit() {
-    this.orderNumber = `REQ-${String(10000 + Math.floor(Math.random() * 90000))}`;
-    this.go(3);
+  // Save the cart, then let the database turn it into a priced request.
+  async submit() {
+    if (this.submitting) return;
+    this.submitting = true;
+    this.submitError = '';
+    try {
+      await this.flushSave();
+      if (this.saveState?.error) throw new Error(this.saveState.error);
+      const req = await submitRequest();
+      this.requestId = req.id;
+      this.orderNumber = req.request_number;
+      this.requests = [
+        { ...req, store_request_lines: this.lines.map((l) => ({ product_id: l.id, name: l.name, quantity: l.quantity, option: l.option })) },
+        ...this.requests.filter((r) => r.id !== req.id),
+      ].slice(0, 5);
+      this.go(3);
+    } catch (err) {
+      if (this.savedOnce) {
+        this.submitError = err.message; // the backend works, this request was refused: say why
+      } else {
+        // Backend unreachable or guest login off: keep the demo usable, just not saved.
+        this.requestId = null;
+        this.orderNumber = `REQ-${String(100000 + Math.floor(Math.random() * 900000))}`;
+        this.offlineReason = err.message;
+        this.go(3);
+      }
+    } finally {
+      this.submitting = false;
+    }
   }
 
   startOver() {
     this.orderNumber = null;
+    this.requestId = null;
+    this.offlineReason = null;
     this.focusId = null;
     this.setLines([]);
     pubsub.fire(CHANNEL, 'itemfocus', { id: null });
@@ -390,6 +504,97 @@ class StorefrontDemo extends LitElement {
       font-size: 0.8125rem;
       color: var(--text-muted);
     }
+    .nav-mid {
+      flex: 1;
+      text-align: center;
+      min-width: 0;
+    }
+    .save {
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+    }
+    .save.ok {
+      color: #1f9d55;
+    }
+    .save.err {
+      color: #d64545;
+    }
+    .timeline {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin: 1rem 0 0.5rem;
+      padding: 0;
+      list-style: none;
+    }
+    .timeline li {
+      font-size: 0.75rem;
+      font-weight: var(--fw-semibold);
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      transition: background 300ms var(--ease), color 300ms var(--ease);
+    }
+    .timeline li.done {
+      color: #1f9d55;
+      border-color: color-mix(in srgb, #1f9d55 40%, transparent);
+    }
+    .timeline li.now {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-contrast);
+    }
+    .panel.wide {
+      grid-column: 1 / -1;
+    }
+    .reqs {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      font-size: 0.8125rem;
+    }
+    .reqs li {
+      display: grid;
+      grid-template-columns: auto 1fr auto auto;
+      gap: 0.75rem;
+      align-items: center;
+      padding: 0.45rem 0.85rem;
+      border-bottom: 1px dashed var(--border);
+    }
+    .reqs li:last-child {
+      border-bottom: none;
+    }
+    .reqs .items {
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .chip {
+      font-size: 0.6875rem;
+      font-weight: var(--fw-bold);
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      background: var(--bg-elevated);
+      color: var(--text-muted);
+    }
+    .chip.s-approved,
+    .chip.s-ordered {
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+    .chip.s-fulfilled {
+      background: color-mix(in srgb, #1f9d55 15%, transparent);
+      color: #1f9d55;
+    }
+    .empty-note {
+      margin: 0;
+      padding: 0.85rem;
+      font-size: 0.8125rem;
+      color: var(--text-muted);
+    }
     .btn {
       font: inherit;
       font-size: var(--fs-small);
@@ -496,6 +701,12 @@ class StorefrontDemo extends LitElement {
       .browse,
       .hood {
         grid-template-columns: 1fr;
+      }
+      .reqs li {
+        grid-template-columns: auto 1fr auto;
+      }
+      .reqs .items {
+        display: none;
       }
       .steps .label {
         display: none;
@@ -718,10 +929,34 @@ class StorefrontDemo extends LitElement {
           <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
         </div>
         <h4>Request submitted</h4>
-        <p>Request <code>${this.orderNumber}</code> for ${money(this.totals.total)} is on its way for approval.</p>
+        ${this.offlineReason
+          ? html`<p>Request <code>${this.orderNumber}</code> for ${money(this.totals.total)} is on its way for approval.</p>
+              <p class="hint">Not saved: ${this.offlineReason}</p>`
+          : html`<p>Request <code>${this.orderNumber}</code> for ${money(Number(this.currentRequest?.total ?? this.totals.total))} is saved in Supabase.</p>
+              ${this.renderTimeline(this.currentRequest?.status ?? 'Submitted')}
+              <p class="hint">Status changes come from a scheduled database job and arrive live over Supabase Realtime.</p>`}
         <button class="btn secondary" @click=${this.startOver}>Start a new request</button>
       </div>
     `;
+  }
+
+  renderTimeline(status) {
+    const at = STATUSES.indexOf(status);
+    return html`<ol class="timeline" aria-label="Request status">
+      ${STATUSES.map(
+        (s, i) => html`<li class=${i < at ? 'done' : i === at ? 'now' : ''} aria-current=${i === at ? 'step' : 'false'}>${s}</li>`
+      )}
+    </ol>`;
+  }
+
+  saveNote() {
+    const s = this.saveState;
+    if (s?.error) return html`<span class="save err">Not saved: ${s.error}</span>`;
+    return {
+      saving: html`<span class="save">Saving…</span>`,
+      saved: html`<span class="save ok">Cart saved</span>`,
+      restored: html`<span class="save ok">Saved cart restored</span>`,
+    }[s] ?? '';
   }
 
   renderNav() {
@@ -732,8 +967,11 @@ class StorefrontDemo extends LitElement {
         ${this.step > 0
           ? html`<button class="btn secondary" @click=${() => this.go(this.step - 1)}>Previous</button>`
           : html`<span class="hint">${blocked ? 'Add at least one item to continue.' : ''}</span>`}
+        <span class="nav-mid" role="status" aria-live="polite"
+          >${this.submitError ? html`<span class="save err">${this.submitError}</span>` : this.saveNote()}</span
+        >
         ${this.step === 2
-          ? html`<button class="btn" @click=${this.submit}>Submit request</button>`
+          ? html`<button class="btn" ?disabled=${this.submitting} @click=${this.submit}>${this.submitting ? 'Submitting…' : 'Submit request'}</button>`
           : html`<button class="btn" ?disabled=${blocked} @click=${() => this.go(this.step + 1)}>Next</button>`}
       </div>
     `;
@@ -766,6 +1004,26 @@ class StorefrontDemo extends LitElement {
                 )
               : html`<li class="empty">Click a card or its Add button to see events fire.</li>`}
           </ul>
+        </div>
+        <div class="panel wide">
+          <h5>Your requests · Supabase (guest login, RLS, Realtime)</h5>
+          ${this.requests.length
+            ? html`<ul class="reqs">
+                ${repeat(
+                  this.requests,
+                  (r) => r.id,
+                  (r) => html`<li>
+                    <code>${r.request_number}</code>
+                    <span class="items">${(r.store_request_lines ?? []).map((l) => `${l.quantity}× ${l.name}`).join(', ')}</span>
+                    <span class="amt">${money(Number(r.total))}</span>
+                    <span class="chip s-${r.status.toLowerCase()}">${r.status}</span>
+                  </li>`
+                )}
+              </ul>`
+            : html`<p class="empty-note">
+                Requests you submit are stored in Postgres under a guest login and only visible to you. Reload the
+                page and your cart and requests are still here.
+              </p>`}
         </div>
       </div>
     `;
