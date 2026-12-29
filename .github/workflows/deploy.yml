@@ -44,6 +44,22 @@ jobs:
           # traces show the original code. The maps are deleted from dist after upload.
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
+      # Smoke tests against the built site (outside services are faked). A failure stops
+      # the deploy, so a broken page or demo never reaches the live site.
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Smoke tests
+        run: npm test
+
+      - name: Keep test traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces
+          path: test-results
+          retention-days: 7
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:

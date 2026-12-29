@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- Source for public/og-image.png, the preview shown when the site is shared.
+     Regenerate with: npm run og-image -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      * { box-sizing: border-box; margin: 0; }
+      html, body { width: 1200px; height: 630px; }
+      body {
+        font-family: Inter, system-ui, sans-serif;
+        background:
+          radial-gradient(900px 500px at 85% -10%, rgba(124, 143, 240, 0.35), transparent 60%),
+          radial-gradient(700px 420px at -10% 110%, rgba(79, 102, 224, 0.25), transparent 60%),
+          #0d0f16;
+        color: #eef0f8;
+        display: flex;
+        align-items: center;
+        padding: 0 88px;
+        gap: 64px;
+      }
+      .photo {
+        flex: none;
+        width: 260px;
+        height: 260px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 6px solid rgba(124, 143, 240, 0.55);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      }
+      .eyebrow { font-size: 26px; font-weight: 600; color: #9aa9f5; letter-spacing: 0.02em; }
+      h1 { font-size: 84px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.02; margin-top: 10px; }
+      p { font-size: 30px; line-height: 1.4; color: #c3c8da; margin-top: 22px; max-width: 700px; }
+      .tags { display: flex; gap: 12px; margin-top: 34px; flex-wrap: wrap; }
+      .tags span {
+        font-size: 22px; font-weight: 500; padding: 8px 18px; border-radius: 999px;
+        background: rgba(124, 143, 240, 0.16); color: #dfe3fb; border: 1px solid rgba(124, 143, 240, 0.35);
+      }
+      .url { position: absolute; right: 88px; bottom: 44px; font-size: 22px; color: #8b92a8; }
+    </style>
+  </head>
+  <body>
+    <img class="photo" src="../public/img/Matt_Headshot.jpg" alt="" />
+    <div>
+      <div class="eyebrow">Salesforce Developer</div>
+      <h1>Matt Hernandez</h1>
+      <p>Apex, Lightning Web Components, OmniStudio and integrations, with live demos you can try.</p>
+      <div class="tags"><span>Apex</span><span>LWC</span><span>OmniStudio</span><span>Agentforce</span></div>
+    </div>
+    <div class="url">j-baka.github.io</div>
+  </body>
+</html>

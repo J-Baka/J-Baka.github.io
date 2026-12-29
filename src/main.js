@@ -10,6 +10,7 @@ import './components/experience-section.js';
 import './components/projects-section.js';
 import './components/site-footer.js';
 import './components/reveal-on-scroll.js';
+import './components/agent-chat.js';
 
 // Deep links (e.g. /#projects): the browser tries to jump to the hash before
 // the sections have rendered and have height, so redo it once they have.
