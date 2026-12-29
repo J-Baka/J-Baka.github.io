@@ -2,6 +2,7 @@ import { LitElement, html, css, unsafeCSS } from 'lit';
 import L from 'leaflet';
 import leafletCss from 'leaflet/dist/leaflet.css?inline';
 import { searchNear, searchInView } from '../lib/property-api.js';
+import { demoProblem } from '../lib/monitoring.js';
 
 /* =============================================================
    Live demo: a browser re-creation of a Lightning Web Component
@@ -365,6 +366,8 @@ class PropertyMapDemo extends LitElement {
       this.status = 'Finding nearby properties…';
       await this.runSearch(this.origin);
     } catch (err) {
+      // An address with no match is the visitor's input, not a fault worth recording.
+      if (!/No match/.test(err.message)) demoProblem('property-map', 'geocode', err);
       this.status = err.message;
       this.statusIsError = true;
     } finally {
@@ -389,6 +392,7 @@ class PropertyMapDemo extends LitElement {
       return await run(ctrl.signal);
     } catch (err) {
       if (ctrl.signal.aborted) return null; // superseded by a newer search
+      demoProblem('property-map', 'search', err);
       this.statusIsError = true;
       this.status = err.message;
       return null;

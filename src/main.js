@@ -1,3 +1,5 @@
+// First, so Sentry is watching before any component code runs.
+import './lib/monitoring.js';
 import './components/theme.js';
 import './components/site-header.js';
 import './components/hero-section.js';

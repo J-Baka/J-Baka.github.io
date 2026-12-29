@@ -5,6 +5,7 @@ import { catalog } from '../data/storefront-catalog.js';
 import { CHANNEL } from './store-card.js';
 import { hasSavedSession, currentUser, loadCart, saveCart, submitRequest, listRequests, watchRequests } from '../lib/store-api.js';
 import './store-card.js';
+import { demoProblem } from '../lib/monitoring.js';
 
 /* =============================================================
    Live demo: an OmniScript-style guided order flow whose first
@@ -120,6 +121,7 @@ class StorefrontDemo extends LitElement {
       this.savedOnce = true;
       if (!this.unwatch) this.startWatching();
     } catch (err) {
+      demoProblem('storefront', 'save cart', err);
       this.saveState = { error: err.message };
     }
   }
@@ -144,6 +146,7 @@ class StorefrontDemo extends LitElement {
       }
       this.startWatching(userId);
     } catch (err) {
+      demoProblem('storefront', 'restore cart', err);
       this.saveState = { error: err.message };
     }
   }
@@ -211,6 +214,7 @@ class StorefrontDemo extends LitElement {
       ].slice(0, 5);
       this.go(3);
     } catch (err) {
+      demoProblem('storefront', 'submit request', err);
       if (this.savedOnce) {
         this.submitError = err.message; // the backend works, this request was refused: say why
       } else {

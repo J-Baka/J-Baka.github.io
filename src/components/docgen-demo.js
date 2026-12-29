@@ -13,6 +13,7 @@ import {
   initialRecord,
   toExtractJson,
 } from '../data/docgen-sample.js';
+import { demoProblem } from '../lib/monitoring.js';
 
 /* =============================================================
    Live demo: OmniStudio-style Document Generation, client side.
@@ -214,6 +215,7 @@ class DocgenDemo extends LitElement {
       saveBlob(blob, `Enrollment_Summary_PE-000123.${format}`);
       this.server = { done: `${format.toUpperCase()} generated in ${((performance.now() - started) / 1000).toFixed(1)}s` };
     } catch (err) {
+      demoProblem('docgen', `generate ${format}`, err);
       this.server = { error: err.name === 'TypeError' ? 'Could not reach the server. Please try again.' : err.message };
     }
   }
