@@ -208,7 +208,7 @@ class DocgenDemo extends LitElement {
     const started = performance.now();
     this.server = { format, phase: 'sending' };
     try {
-      const { blob } = await generateOnServer(tokens, format, {
+      const { blob } = await generateOnServer(this.withSignatureImage(tokens), format, {
         onPhase: (phase) => (this.server = { format, phase }),
       });
       saveBlob(blob, `Enrollment_Summary_PE-000123.${format}`);
@@ -216,6 +216,16 @@ class DocgenDemo extends LitElement {
     } catch (err) {
       this.server = { error: err.name === 'TypeError' ? 'Could not reach the server. Please try again.' : err.message };
     }
+  }
+
+  // In Salesforce, IMG_ tokens carry a ContentDocument id and DocGen loads the file. The demo's
+  // "file" is the drawn signature, so send its PNG data URL as the image src: the service embeds
+  // data-URL images in the Word file (and so in the PDF).
+  withSignatureImage(tokens) {
+    if (!this.signature) return tokens;
+    return Object.fromEntries(
+      Object.entries(tokens).map(([k, v]) => [k, v?.src === SIGNATURE_ID ? { ...v, src: this.signature } : v])
+    );
   }
 
   serverMessage() {
