@@ -65,6 +65,9 @@ class ProjectsSection extends LitElement {
         font-weight: var(--fw-semibold);
         text-decoration: none;
       }
+      .demo-links {
+        margin-top: 0.75rem;
+      }
       .links a:hover {
         text-decoration: underline;
       }
@@ -199,6 +202,11 @@ class ProjectsSection extends LitElement {
           <div>
             <p class="demo-label"><span class="live">Live demo</span><strong>Try it:</strong> ${p.demoNote}</p>
             ${this.renderDemo(p.liveDemo)}
+            ${p.repo
+              ? html`<div class="links demo-links">
+                  <a href=${p.repo} target="_blank" rel="noopener">Service code on GitHub ↗</a>
+                </div>`
+              : ''}
           </div>
         </article>
       </reveal-on-scroll>

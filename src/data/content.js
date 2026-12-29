@@ -182,7 +182,7 @@ export const projects = [
     liveDemo: 'property-map',
     demoNote:
       'Live re-creation: real address geocoding, and a radius search that runs in Postgres + PostGIS on my Fly.io service over about 6,000 generated sample listings across the 50 largest US metros (no client data). The original runs the same flow through Apex and SOQL.',
-    repo: null,
+    repo: 'https://github.com/J-Baka/jbaka-docgen-service',
     demo: null,
   },
   {
@@ -227,7 +227,7 @@ export const projects = [
     liveDemo: 'docgen',
     demoNote:
       'Edit the record or sign the pad and the document regenerates. The tabs underneath show each stage, and the template is editable: break a token and watch the token check catch it. Download .docx / PDF sends the same token JSON to a live DocGen service (Node, a Postgres job queue on Supabase, LibreOffice on Fly.io) that fills a real Word template.',
-    repo: null,
+    repo: 'https://github.com/J-Baka/jbaka-docgen-service',
     demo: null,
   },
 ];

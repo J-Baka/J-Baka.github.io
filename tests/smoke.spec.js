@@ -39,6 +39,10 @@ test.describe('DocGen demo', () => {
     const download = page.waitForEvent('download');
     await demo.getByRole('button', { name: 'Download .docx' }).click();
     expect((await download).suggestedFilename()).toBe('Enrollment_Summary_PE-000123.docx');
+    await expect(page.getByRole('link', { name: 'Service code on GitHub ↗' }).first()).toHaveAttribute(
+      'href',
+      'https://github.com/J-Baka/jbaka-docgen-service'
+    );
   });
 });
 
