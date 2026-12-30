@@ -1,10 +1,11 @@
 import { LitElement, html, css, nothing } from 'lit';
-import { startChat, sendMessage, endChat } from '../lib/agent-api.js';
+import { startChat, sendMessage, endChat, documentUrl } from '../lib/agent-api.js';
 import { demoProblem } from '../lib/monitoring.js';
 
 const SUGGESTIONS = [
   'Which Salesforce certifications does Matt have?',
-  'What has he built with OmniStudio?',
+  'Find 2-bedroom listings near Chicago',
+  'Generate a sample document',
   'What has Matt built with Agentforce?',
 ];
 
@@ -15,7 +16,8 @@ const SUGGESTIONS = [
 class AgentChat extends LitElement {
   static properties = {
     open: { state: true },
-    messages: { state: true }, // [{ from: 'agent' | 'me', text }]
+    messages: { state: true }, // [{ from: 'agent' | 'me', text } | { from: 'action', action }]
+    working: { state: true }, // what the agent says it is doing, e.g. 'Searching the listings'
     status: { state: true }, // 'idle' | 'starting' | 'ready' | 'thinking' | 'ended'
     error: { state: true },
     remaining: { state: true },
@@ -136,6 +138,62 @@ class AgentChat extends LitElement {
       color: var(--accent-contrast);
       border-bottom-right-radius: 4px;
     }
+    .working {
+      margin-left: 0.4rem;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+    .card {
+      width: 85%;
+      box-sizing: border-box;
+      padding: 0.75rem 0.85rem;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg-elevated);
+      font-size: 0.85rem;
+      line-height: 1.4;
+    }
+    .card-title {
+      margin: 0;
+      font-weight: var(--fw-semibold);
+    }
+    .card ul {
+      margin: 0.4rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+    .card li {
+      padding: 0.4rem 0;
+      border-top: 1px solid var(--border);
+    }
+    .card li strong,
+    .card li span {
+      display: block;
+    }
+    .card li strong {
+      font-weight: var(--fw-semibold);
+    }
+    .card li span,
+    .card-note {
+      color: var(--text-muted);
+    }
+    .card-note {
+      margin: 0.5rem 0 0;
+      font-size: 0.75rem;
+    }
+    .download {
+      display: inline-block;
+      margin-top: 0.6rem;
+      padding: 0.5rem 0.8rem;
+      border-radius: var(--radius-sm);
+      background: var(--accent);
+      color: var(--accent-contrast);
+      font-weight: var(--fw-semibold);
+      text-decoration: none;
+    }
+    .download:hover {
+      background: var(--accent-strong);
+    }
     .note {
       font-size: 0.82rem;
       color: var(--text-muted);
@@ -213,7 +271,8 @@ class AgentChat extends LitElement {
       font-size: 0.92rem;
     }
     input:focus-visible,
-    button:focus-visible {
+    button:focus-visible,
+    .download:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
@@ -256,6 +315,7 @@ class AgentChat extends LitElement {
     super();
     this.open = false;
     this.messages = [];
+    this.working = '';
     this.status = 'idle';
     this.error = '';
     this.remaining = null;
@@ -304,18 +364,61 @@ class AgentChat extends LitElement {
     this.draft = '';
     this.status = 'thinking';
     this.error = '';
+    this.working = '';
+    const before = this.messages;
+    const cards = [];
+    let written = '';
+    // Cards go above the reply that talks about them.
+    const show = () => {
+      this.messages = [...before, ...cards, ...(written ? [{ from: 'agent', text: written }] : [])];
+    };
     try {
-      const { reply, remaining } = await sendMessage(this.chatId, text);
-      this.messages = [...this.messages, { from: 'agent', text: reply }];
+      const { reply, remaining } = await sendMessage(this.chatId, text, (e) => {
+        if (e.event === 'progress') this.working = e.text;
+        else if (e.event === 'text') written += e.text;
+        else if (e.event === 'reset') written = '';
+        else if (e.event === 'action') cards.push({ from: 'action', action: e });
+        show();
+      });
+      written = reply;
+      show();
       this.remaining = remaining;
       this.status = remaining === 0 ? 'ended' : 'ready';
     } catch (err) {
+      written = ''; // half an answer reads like a whole one
+      show();
       this.error = err.message;
       // 410: the chat expired or the server restarted; 429 from the per-chat cap ends it too
       this.status = err.status === 410 || /limit/i.test(err.message) ? 'ended' : 'ready';
       if (this.status === 'ended') this.chatId = null;
       demoProblem('agent-chat', 'send', err);
     }
+  }
+
+  #card(action) {
+    if (action.type === 'listings') {
+      return html`<div class="card">
+        <p class="card-title">${action.totalCount} sample listing${action.totalCount === 1 ? '' : 's'} within ${action.radiusMi} mi of ${action.place}</p>
+        ${action.listings.length
+          ? html`<ul>
+              ${action.listings.map(
+                (l) => html`<li>
+                  <strong>${l.address}</strong>
+                  <span>${l.bedrooms === 0 ? 'Studio' : `${l.bedrooms} bd`} · $${l.rent.toLocaleString('en-US')}/mo · ${l.distanceMi} mi</span>
+                </li>`
+              )}
+            </ul>`
+          : nothing}
+        <p class="card-note">Made-up data, searched live with PostGIS</p>
+      </div>`;
+    }
+    const url = action.type === 'document' && documentUrl(action.path);
+    if (!url) return nothing;
+    return html`<div class="card">
+      <p class="card-title">Enrollment summary for ${action.clientName}</p>
+      <a class="download" href=${url} target="_blank" rel="noopener">Download ${action.format === 'docx' ? 'Word document' : 'PDF'}</a>
+      <p class="card-note">Made-up data, generated by the DocGen service</p>
+    </div>`;
   }
 
   #toggle() {
@@ -358,6 +461,7 @@ class AgentChat extends LitElement {
       </button>`;
     }
     const busy = this.status === 'starting' || this.status === 'thinking';
+    const writing = this.status === 'thinking' && this.messages.at(-1)?.from === 'agent';
     const canType = this.status === 'ready';
     const showSuggestions = this.status === 'ready' && !this.messages.some((m) => m.from === 'me');
     return html`
@@ -371,12 +475,17 @@ class AgentChat extends LitElement {
           <button class="icon-btn" title="Close" aria-label="Close chat" @click=${this.#toggle}>${closeIcon}</button>
         </header>
         <div class="log" role="log" aria-live="polite">
-          ${this.messages.map(
-            (m) => html`<div class="msg ${m.from}"><span class="sr-only">${m.from === 'me' ? 'You' : 'Agent'}: </span>${m.text}</div>`
+          ${this.messages.map((m, i) =>
+            m.from === 'action'
+              ? this.#card(m.action)
+              : html`<div class="msg ${m.from}" aria-busy=${writing && i === this.messages.length - 1 ? 'true' : 'false'}
+                  ><span class="sr-only">${m.from === 'me' ? 'You' : 'Agent'}: </span>${m.text}</div
+                >`
           )}
-          ${busy
+          ${busy && !writing
             ? html`<div class="msg agent" aria-label=${this.status === 'starting' ? 'Connecting to the agent' : 'The agent is typing'}>
                 <span class="dots"><span></span><span></span><span></span></span>
+                ${this.status === 'thinking' && this.working ? html`<span class="working">${this.working}</span>` : nothing}
               </div>`
             : nothing}
           ${this.status === 'starting' ? html`<p class="note">Connecting to Salesforce. The first answer can take a few seconds.</p>` : nothing}
