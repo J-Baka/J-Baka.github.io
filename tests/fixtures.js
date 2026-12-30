@@ -2,6 +2,7 @@
    so the tests check this site's code and never depend on (or send data to) the real
    DocGen API, Supabase, LocationIQ or Sentry. */
 import { test as base, expect } from '@playwright/test';
+import { createStoreDb, FakeSupabase } from './supabase-fake.js';
 
 const API = 'https://jbaka-docgen-api.fly.dev';
 
@@ -26,7 +27,9 @@ export const test = base.extend({
 
     await page.route('**/*.sentry.io/**', (r) => r.fulfill({ status: 200, body: '{}' }));
     await page.route(/locationiq\.com/, (r) => r.fulfill({ status: 204 }));
+    // Off unless a test asks for the `supabase` fixture. page.route doesn't cover WebSockets (Realtime).
     await page.route(/supabase\.co/, (r) => r.abort());
+    await page.routeWebSocket(/supabase\.co/, (ws) => ws.close());
 
     await page.route(`${API}/demo/properties/near*`, (r) => r.fulfill({ json: NEAR_RESULT }));
     await page.route(`${API}/demo/properties/in-view*`, (r) =>
@@ -41,6 +44,26 @@ export const test = base.extend({
 
     await use(page);
     expect(errors, 'uncaught errors on the page').toEqual([]);
+  },
+
+  // One database per worker (it takes a moment to start). Tests share it, but every test is a
+  // new guest, and row level security keeps guests apart.
+  storeDb: [
+    async ({}, use) => {
+      const db = await createStoreDb();
+      await use(db);
+      await db.close();
+    },
+    { scope: 'worker' },
+  ],
+
+  // A working stand-in for the storefront's Supabase project, connected to `page`.
+  supabase: async ({ page, storeDb }, use) => {
+    const supabase = new FakeSupabase(storeDb);
+    await supabase.attach(page);
+    await use(supabase);
+    await supabase.close();
+    expect(supabase.unexpected, 'Supabase calls the fake does not support').toEqual([]);
   },
 });
 

@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 // Smoke tests run against the production build (npm run build), served by `vite preview`.
+// Supabase is a local database running supabase/001_storefront.sql (tests/supabase-fake.js).
 // The deploy workflow runs them before publishing; a failure stops the deploy.
 export default defineConfig({
   testDir: 'tests',
